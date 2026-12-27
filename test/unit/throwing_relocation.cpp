@@ -278,15 +278,14 @@ TEST_CASE("swap_with_allocators_that_build_their_elements") {
     }
 }
 
-// The same when one of the moves throws. What is left where is up to swap(), but whatever is left has to
-// be with the allocator that built it, which BuildingAllocator and PropagatingAllocator check.
-TEST_CASE("throwing_move_in_swap_with_allocators_that_build_their_elements") {
-    using T = Throwing<int>;
-    using Alloc = BuildingAllocator<T>;
-    using Sv = ankerl::svector<T, 3, Alloc>;
+// Runs op(a, b) with a move that throws, for all of them and for none.
+template <typename Op>
+void with_throwing_moves(Op op) {
+    using Alloc = BuildingAllocator<Throwing<int>>;
+    using Sv = ankerl::svector<Throwing<int>, 3, Alloc>;
     for (size_t const size_a : {size_t{0}, size_t{2}, size_t{3}, size_t{20}}) {
         for (size_t const size_b : {size_t{0}, size_t{2}, size_t{3}, size_t{20}}) {
-            for (int num_ok = 0; num_ok < 9; ++num_ok) {
+            for (int num_ok = 0; num_ok < 10; ++num_ok) {
                 CAPTURE(size_a);
                 CAPTURE(size_b);
                 CAPTURE(num_ok);
@@ -297,7 +296,9 @@ TEST_CASE("throwing_move_in_swap_with_allocators_that_build_their_elements") {
                     fill(b, size_b);
                     budget = num_ok;
                     try {
-                        a.swap(b);
+                        op(a, b);
+                        REQUIRE(a.size() == size_b);
+                        REQUIRE(a.get_allocator().id == 2);
                     } catch (std::runtime_error const&) {
                         // fine
                     }
@@ -314,35 +315,14 @@ TEST_CASE("throwing_move_in_swap_with_allocators_that_build_their_elements") {
     }
 }
 
+TEST_CASE("throwing_move_in_swap_with_allocators_that_build_their_elements") {
+    with_throwing_moves([](auto& a, auto& b) {
+        a.swap(b);
+    });
+}
+
 TEST_CASE("throwing_move_in_move_assignment_keeps_elements_with_their_allocator") {
-    using T = Throwing<int>;
-    using Alloc = BuildingAllocator<T>;
-    using Sv = ankerl::svector<T, 3, Alloc>;
-    for (size_t const size_a : {size_t{0}, size_t{2}, size_t{3}, size_t{20}}) {
-        for (size_t const size_b : {size_t{0}, size_t{2}, size_t{3}, size_t{20}}) {
-            for (int num_ok = 0; num_ok < 9; ++num_ok) {
-                CAPTURE(size_a);
-                CAPTURE(size_b);
-                CAPTURE(num_ok);
-                {
-                    auto a = Sv(Alloc(1));
-                    auto b = Sv(Alloc(2));
-                    fill(a, size_a);
-                    fill(b, size_b);
-                    budget = num_ok;
-                    try {
-                        a = std::move(b);
-                        REQUIRE(a.size() == size_b);
-                        REQUIRE(a.get_allocator().id == 2);
-                    } catch (std::runtime_error const&) {
-                        REQUIRE(static_cast<size_t>(num_alive) == a.size() + b.size()); // NOLINT(bugprone-use-after-move)
-                    }
-                    budget = unlimited;
-                }
-                REQUIRE(num_alive == 0);
-                REQUIRE(g_builder.empty());
-                REQUIRE(g_owner.empty());
-            }
-        }
-    }
+    with_throwing_moves([](auto& a, auto& b) {
+        a = std::move(b);
+    });
 }

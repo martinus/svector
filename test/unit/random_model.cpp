@@ -142,7 +142,10 @@ void run(uint32_t seed, size_t num_operations) {
 
         auto const elements = std::vector<T>(count % 6, T(value)); // for insert() and assign()
         countdown = below(4) == 0 ? static_cast<int>(1 + below(max_size)) : -1;
-        auto threw = false;
+
+        CAPTURE(seed);
+        CAPTURE(op);
+        CAPTURE(what);
         try {
             switch (what) {
             case 0:
@@ -223,19 +226,13 @@ void run(uint32_t seed, size_t num_operations) {
                 break;
             }
         } catch (std::runtime_error const&) {
-            threw = true;
-        }
-        countdown = -1;
-
-        CAPTURE(seed);
-        CAPTURE(op);
-        CAPTURE(what);
-        if (threw) {
             // no promise about the values, only that these are containers with elements in them
             for (size_t i = 0; i < svs.size(); ++i) {
                 models[i] = contents(svs[i]);
             }
         }
+        countdown = -1;
+
         auto num_elements = elements.size();
         for (size_t i = 0; i < svs.size(); ++i) {
             REQUIRE(contents(svs[i]) == models[i]);

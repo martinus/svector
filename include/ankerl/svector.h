@@ -1071,9 +1071,11 @@ class svector : private detail::allocator_holder<Allocator> {
     /**
      * @brief Relocates other's inline elements into ours. Precondition: both are direct, we are empty.
      *
-     * alloc is the allocator that is responsible for these elements, before and after.
+     * other's allocator is responsible for the elements before and after, so ours has to be equal to it
+     * or about to be replaced by it.
      */
-    void take_direct_elements(svector& other, Allocator& alloc) {
+    void take_direct_elements(svector& other) {
+        auto& alloc = other.allocator();
         auto* const other_ptr = other.direct_data();
         auto const s = other.direct_size();
 
@@ -1115,7 +1117,7 @@ class svector : private detail::allocator_holder<Allocator> {
             // take other's memory, even when empty
             set_indirect(other.indirect());
         } else {
-            take_direct_elements(other, other.allocator());
+            take_direct_elements(other);
         }
         other.set_direct_and_size(0);
     }
@@ -1370,12 +1372,13 @@ class svector : private detail::allocator_holder<Allocator> {
             swap_allocators(other);
         } else {
             // The allocators trade places while other is empty: that is when neither of them has
-            // elements that the wrong one built, whichever of the moves throws.
+            // elements that the wrong one built, whichever of the moves throws. What tmp holds then is
+            // lost: a swap() that throws leaves both of them valid, but not with all of their elements.
             auto tmp = svector(allocator());
-            tmp.take_direct_elements(*this, allocator());
-            take_direct_elements(other, other.allocator());
+            tmp.take_direct_elements(*this);
+            take_direct_elements(other);
             swap_allocators(other);
-            other.take_direct_elements(tmp, other.allocator());
+            other.take_direct_elements(tmp);
         }
     }
 
@@ -1665,13 +1668,16 @@ public:
             // other may be owned by one of our elements, as in nodes = std::move(nodes[0]->children), so
             // ours have to stay alive until its content is somewhere safe. std::vector works like that.
             if (!is_direct()) {
-                auto const old = svector(std::move(*this)); // just the pointer
+                auto old = svector(allocator()); // takes just the pointer
+                old.set_indirect_unchecked(indirect());
+                set_direct_and_size(0);
                 take_allocator_and_content(std::move(other));
             } else if (direct_size() == 0) {
                 take_allocator_and_content(std::move(other));
             } else {
                 // Moving our own elements aside is not enough: a T whose move is a copy takes other
-                // down with it when the original is destroyed.
+                // down with it when the original is destroyed. If the second of these two moves throws,
+                // both of us end up empty.
                 auto tmp = svector(std::move(other));
                 destroy();
                 take_allocator_and_content(std::move(tmp));
@@ -2238,7 +2244,7 @@ inline namespace ANKERL_SVECTOR_NAMESPACE {
 template <class T, size_t N, class A, class U>
 constexpr auto erase(ankerl::svector<T, N, A>& sv, U const& value) -> typename ankerl::svector<T, N, A>::size_type {
     auto* removed_begin = std::remove(sv.begin(), sv.end(), value);
-    auto const num_removed = static_cast<typename ankerl::svector<T, N, A>::size_type>(std::distance(removed_begin, sv.end()));
+    auto const num_removed = static_cast<size_t>(std::distance(removed_begin, sv.end()));
     sv.erase(removed_begin, sv.end());
     return num_removed;
 }
@@ -2246,7 +2252,7 @@ constexpr auto erase(ankerl::svector<T, N, A>& sv, U const& value) -> typename a
 template <class T, size_t N, class A, class Pred>
 constexpr auto erase_if(ankerl::svector<T, N, A>& sv, Pred pred) -> typename ankerl::svector<T, N, A>::size_type {
     auto* removed_begin = std::remove_if(sv.begin(), sv.end(), pred);
-    auto const num_removed = static_cast<typename ankerl::svector<T, N, A>::size_type>(std::distance(removed_begin, sv.end()));
+    auto const num_removed = static_cast<size_t>(std::distance(removed_begin, sv.end()));
     sv.erase(removed_begin, sv.end());
     return num_removed;
 }
