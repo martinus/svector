@@ -167,6 +167,30 @@ TEST_CASE("resize_and_overwrite_nontrivial_shrink") {
     counts.check_all_done(); // the 26 dropped elements destroyed exactly once, not twice
 }
 
+TEST_CASE("resize_and_overwrite_keeps_less_than_there_was") {
+    // op returning less than the number of existing elements drops the rest of them, and they have to
+    // be destroyed. op returns an int here, because it is allowed to.
+    for (size_t const old_size : {size_t{3}, size_t{30}}) {
+        for (size_t const count : {size_t{2}, size_t{3}, size_t{40}}) {
+            Counter counts;
+            {
+                auto a = ankerl::svector<Counter::Obj, 3>();
+                for (size_t i = 0; i < old_size; ++i) {
+                    a.emplace_back(i, counts);
+                }
+
+                a.resize_and_overwrite(count, [](Counter::Obj* /*p*/, size_t /*n*/) -> int {
+                    return 1;
+                });
+
+                REQUIRE(a.size() == 1);
+                REQUIRE(a[0].get() == 0);
+            }
+            counts.check_all_done();
+        }
+    }
+}
+
 TEST_CASE("resize_and_overwrite_throwing_op_while_shrinking") {
     // The tail is destroyed before op runs. If the size were not committed first, the
     // destructor would destroy those elements a second time.

@@ -956,13 +956,11 @@ class svector : private detail::allocator_holder<Allocator> {
 
     template <direction D>
     void pop_back() {
-        if constexpr (std::is_trivially_destructible_v<T>) {
-            set_size<D>(size<D>() - 1);
-        } else {
-            auto s = size<D>() - 1;
-            (data<D>() + s)->~T();
-            set_size<D>(s);
+        auto const s = size<D>() - 1;
+        if constexpr (destroy_is_observable) {
+            alloc_traits::destroy(allocator(), data<D>() + s);
         }
+        set_size<D>(s);
     }
 
     /**
@@ -2143,6 +2141,8 @@ public:
      *    every element it wants to keep, e.g. with placement new.
      *  * op returns r, which must be in [0, count]. Afterwards size() == r, so p[0, r)
      *    must all be constructed objects when op returns.
+     *  * Existing elements from r on are destroyed afterwards, so op must leave them alive.
+     *    What op itself constructed from r on is for op to destroy.
      *
      * This skips the value-initialization that resize() would do, which is what makes it
      * faster: for e.g. reading into an svector<char> the zero fill is pure overhead.
@@ -2152,21 +2152,25 @@ public:
         // step 1: make room. This preserves the existing elements and may switch to indirect mode.
         reserve(count);
 
-        auto const old_size = size();
+        auto old_size = size();
         if (count < old_size) {
             // Shrinking: the tail is gone. Commit the smaller size *before* running op, so that
             // if op throws, the destructor sees exactly the elements that are still alive.
             detail::alloc_destroy_n(allocator(), data() + count, old_size - count);
             set_size(count);
+            old_size = count;
         }
 
         // step 2: op initializes [min(count, old_size), count) and tells us how much it kept.
         // The stored size is still min(count, old_size) here, so an exception escaping op
         // destroys the untouched prefix and leaks only what op itself constructed.
-        auto const new_size = std::move(op)(data(), count);
+        auto const new_size = static_cast<size_t>(std::move(op)(data(), count));
 
         // step 3: commit. new_size <= count <= capacity() is a precondition, so in direct mode
         // this can never overflow the 7 bit size field.
+        if (new_size < old_size) {
+            detail::alloc_destroy_n(allocator(), data() + new_size, old_size - new_size);
+        }
         set_size(new_size);
     }
 
