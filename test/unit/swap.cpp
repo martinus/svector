@@ -3,6 +3,9 @@
 
 #include <doctest.h>
 
+#include <cstddef>
+#include <string>
+#include <type_traits>
 #include <vector>
 
 template <typename V>
@@ -201,5 +204,45 @@ TEST_CASE("swap_with_itself_does_nothing") {
     REQUIRE(a.size() == 3);
     for (size_t i = 0; i < 3; ++i) {
         REQUIRE(a[i].get() == i);
+    }
+}
+
+namespace {
+
+// Can be moved but neither assigned nor swapped. std::vector::swap() does not mind.
+struct NotSwappable {
+    std::string const value;
+
+    explicit NotSwappable(size_t v)
+        : value(std::to_string(v)) {}
+};
+static_assert(!std::is_swappable_v<NotSwappable>);
+
+} // namespace
+
+TEST_CASE("swap_does_not_need_a_swappable_element") {
+    using Sv = ankerl::svector<NotSwappable, 4>;
+    for (size_t const size_a : {size_t{0}, size_t{1}, size_t{4}, size_t{20}}) {
+        for (size_t const size_b : {size_t{0}, size_t{2}, size_t{4}, size_t{20}}) {
+            auto a = Sv();
+            auto b = Sv();
+            for (size_t i = 0; i < size_a; ++i) {
+                a.emplace_back(i);
+            }
+            for (size_t i = 0; i < size_b; ++i) {
+                b.emplace_back(100 + i);
+            }
+
+            a.swap(b);
+
+            REQUIRE(a.size() == size_b);
+            REQUIRE(b.size() == size_a);
+            for (size_t i = 0; i < size_b; ++i) {
+                REQUIRE(a[i].value == std::to_string(100 + i));
+            }
+            for (size_t i = 0; i < size_a; ++i) {
+                REQUIRE(b[i].value == std::to_string(i));
+            }
+        }
     }
 }
