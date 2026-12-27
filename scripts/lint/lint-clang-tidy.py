@@ -35,6 +35,9 @@ PINNED_MAJOR = 18
 BINARY = f"clang-tidy-{PINNED_MAJOR}"
 IMAGE = f"docker.io/silkeh/clang:{PINNED_MAJOR}"
 
+# Both, because the relational operators are one thing in C++17 and operator<=> in C++20.
+STANDARDS = ("c++17", "c++20")
+
 # Instantiates enough of the template that clang-tidy actually looks at it: both storage modes,
 # both element kinds that matter (trivially copyable and not), and the operations with the
 # interesting implementations behind them.
@@ -150,20 +153,21 @@ def main() -> int:
         f.write(TU)
 
     try:
-        result = subprocess.run(
-            command + [os.path.basename(generated), "--quiet", "--", "-std=c++17", "-I", "include"],
-            capture_output=True,
-            text=True,
-            cwd=root,
-        )
+        for standard in STANDARDS:
+            result = subprocess.run(
+                command + [os.path.basename(generated), "--quiet", "--", f"-std={standard}", "-I", "include"],
+                capture_output=True,
+                text=True,
+                cwd=root,
+            )
+            if result.returncode != 0:
+                # The generated name is a temporary, so it is noise in a diagnostic.
+                print(f"with -std={standard}:")
+                print(result.stdout.replace(os.path.basename(generated), "<generated>"), end="")
+                print(result.stderr, end="", file=sys.stderr)
+                return 1
     finally:
         os.unlink(generated)
-
-    if result.returncode != 0:
-        # The generated name is a temporary, so it is noise in a diagnostic.
-        print(result.stdout.replace(os.path.basename(generated), "<generated>"), end="")
-        print(result.stderr, end="", file=sys.stderr)
-        return 1
 
     print(f"clang-tidy ({where}) checked include/ankerl/svector.h")
     return 0

@@ -27,6 +27,7 @@
 #   include-cleaner                  which standard header declares what is a libstdc++ versus
 #                                    libc++ detail, so this cannot agree with itself across the
 #                                    implementations the suite already builds on.
+#   concat-nested-namespaces         namespace a::inline b is C++20, and the header has to stay C++17.
 Checks: "-*,\
   bugprone-*,\
   cert-*,\
@@ -62,6 +63,7 @@ Checks: "-*,\
   -readability-redundant-inline-specifier,\
   -modernize-use-nodiscard,\
   -misc-include-cleaner,\
+  -modernize-concat-nested-namespaces,\
   "
 
 # The header is the product; everything else in this repository is scaffolding for it.
