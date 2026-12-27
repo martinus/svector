@@ -600,6 +600,11 @@ public:
 
 } // namespace detail
 
+#ifdef _MSC_VER
+#    pragma warning(push)
+#    pragma warning(disable : 4324) // padded due to alignment specifier: on purpose, after a small stateful allocator
+#endif
+
 template <typename T, size_t MinInlineCapacity, typename Allocator = std::allocator<T>>
 class svector : private detail::allocator_holder<Allocator> {
     static_assert(MinInlineCapacity <= 127, "sorry, can't have more than 127 direct elements");
@@ -2192,6 +2197,10 @@ public:
         return erase_checked_end<direction::indirect>(first, last);
     }
 };
+
+#ifdef _MSC_VER
+#    pragma warning(pop)
+#endif
 
 template <typename T, size_t NA, typename AA, size_t NB, typename AB>
 [[nodiscard]] auto operator==(svector<T, NA, AA> const& a, svector<T, NB, AB> const& b) -> bool {
