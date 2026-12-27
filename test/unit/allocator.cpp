@@ -200,6 +200,24 @@ auto operator!=(MarkingAllocator<T> const& a, MarkingAllocator<U> const& b) -> b
     return !(a == b);
 }
 
+// A stateless allocator is a base class of the svector, and what it overloads must not get in the way.
+template <typename T>
+struct AddressOfAllocator : MarkingAllocator<T> {
+    AddressOfAllocator() = default;
+
+    template <typename U>
+    explicit AddressOfAllocator(AddressOfAllocator<U> const& /*other*/) {}
+
+    template <typename U>
+    struct rebind {
+        using other = AddressOfAllocator<U>;
+    };
+
+    auto operator&() const -> int { // NOLINT(google-runtime-operator)
+        return 42;
+    }
+};
+
 using PoccaAll = TaggedAllocator<int, true, true, true>;
 using PoccaNone = TaggedAllocator<int, false, false, false>;
 
@@ -693,4 +711,17 @@ TEST_CASE("allocator_pop_back_destroys_through_the_allocator") {
         strings.pop_back();
         REQUIRE(g_destroyed == destroyed_before + 2);
     }
+}
+
+TEST_CASE("allocator_with_an_address_of_operator") {
+    using Vec = ankerl::svector<int, 2, AddressOfAllocator<int>>;
+    auto a = Vec{1, 2, 3};
+    auto b = Vec{4};
+    a.swap(b);
+    REQUIRE(a == Vec{4});
+    a = b;
+    REQUIRE(a == Vec{1, 2, 3});
+    b = Vec{5};
+    a = std::move(b);
+    REQUIRE(a == Vec{5});
 }
