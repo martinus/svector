@@ -478,6 +478,7 @@ TEST_CASE("allocator_builds_the_elements_when_it_wants_to") {
         sv.insert(sv.begin(), 3, 99);
         sv.resize(50);
         sv.erase(sv.begin(), sv.begin() + 10);
+        sv.pop_back();
 
         auto copy = sv;
         REQUIRE(copy == sv);
@@ -673,4 +674,23 @@ TEST_CASE("range_construct_through_an_allocator_that_constructs") {
         REQUIRE(g_constructed >= source.size());
     }
     REQUIRE(g_destroyed >= source.size());
+}
+
+TEST_CASE("allocator_pop_back_destroys_through_the_allocator") {
+    // one element type whose destructor does nothing and one where it does, both direct and indirect
+    g_constructed = 0;
+    g_destroyed = 0;
+    auto ints = ankerl::svector<int, 2, MarkingAllocator<int>>();
+    auto strings = ankerl::svector<std::string, 2, MarkingAllocator<std::string>>();
+    for (size_t const size : {size_t{1}, size_t{20}}) {
+        while (ints.size() < size) {
+            ints.emplace_back(1);
+            strings.emplace_back("hello");
+        }
+        auto const destroyed_before = g_destroyed;
+        ints.pop_back();
+        REQUIRE(g_destroyed == destroyed_before + 1);
+        strings.pop_back();
+        REQUIRE(g_destroyed == destroyed_before + 2);
+    }
 }
