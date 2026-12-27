@@ -82,8 +82,8 @@ Asking for more `uint8_t`, as sizeof / inline capacity:
 
 None of the three ever hands back less than was asked for. Below 16 elements `svector` is in a different size
 class entirely — a quarter of boost's object for one element. From 16 up it ties absl on size but keeps more in
-it, because the overhead stays at one byte while absl's stays at eight. Boost is 16 bytes larger than `svector`
-throughout.
+it, because the overhead stays at one byte while absl's stays at eight. From 8 up boost is 16 bytes larger than
+`svector`.
 
 Measured against boost 1.90.0 and abseil 20260107.1 on x86-64. `test/unit/show_comparison.cpp` prints this table
 for whichever versions you have installed:
@@ -282,21 +282,22 @@ auto v = ankerl::svector<int, 7, MyAllocator<int>>(MyAllocator<int>(arena));
 ```
 
 Only the heap allocation goes through it — nothing is asked of it while the elements are still inline. A
-stateless allocator is an empty base, so it costs the object nothing and `sizeof` stays exactly what the table
-above says. Elements are built and destroyed through `std::allocator_traits`, so an allocator that constructs
-its own way is honoured: `std::pmr::polymorphic_allocator` passes its resource on to the elements, the same as
-in `std::vector`. When an allocator does not do that, the `<memory>` range algorithms are used instead, which is
-what keeps a relocation of a trivially copyable `T` a `memcpy`. `propagate_on_container_copy_assignment`,
-`..._move_assignment` and `..._swap` all mean what the standard says they mean, and a move assignment between
-two unequal allocators that do not propagate moves the elements one at a time rather than stealing memory it
-could not give back.
+stateless allocator is an empty base (unless it is `final`), so it costs the object nothing and `sizeof` stays
+exactly what the table above says. Elements are built and destroyed through `std::allocator_traits`, so an
+allocator that constructs its own way is honoured: `std::pmr::polymorphic_allocator` passes its resource on to
+the elements, the same as in `std::vector`. When an allocator does not do that, the `<memory>` range algorithms
+are used instead, which is what keeps a relocation of a trivially copyable `T` a `memcpy`.
+`propagate_on_container_copy_assignment`, `..._move_assignment` and `..._swap` all mean what the standard says
+they mean, and a move assignment between two unequal allocators that do not propagate moves the elements one at
+a time rather than stealing memory it could not give back.
 
 A few things are deliberately not the same as `std::vector`:
 
 - **Move is only `noexcept` when the element's move is.** `std::vector` can promise an unconditional `noexcept`
   because moving it is just stealing a pointer. In direct mode the inline elements have to be relocated, which
   calls `T`'s move constructor, so the promise is only ours to make when that one is `noexcept`. Claiming it
-  anyway would turn a throwing move into `std::terminate`.
+  anyway would turn a throwing move into `std::terminate`. An allocator's own `construct()` is not part of the
+  condition, so it must not throw where `T`'s move constructor would not.
 - **At most 127 inline elements**, because the direct-mode size has to fit in 7 bits.
 - **No allocator with a fancy pointer.** `svector`'s `iterator` is a `T*`, so an allocator whose `pointer` is
   anything else is rejected with a `static_assert` rather than quietly misused. Everything else about an
@@ -306,8 +307,10 @@ A few things are deliberately not the same as `std::vector`:
   it hands you the raw storage and lets you fill it, skipping the value initialization `resize(count)` owes you.
 - **`insert` of several elements gives the basic guarantee**, not the strong one, when it has to shift elements
   that are already there — the same thing `std::vector` does, and what the standard asks for. Inserting a single
-  element either happens completely or not at all, and so does an insert that reallocates, unless relocating a
-  `T` is what throws.
+  element either happens completely or not at all, and so does an insert that reallocates, unless moving a
+  `T` is what throws, by construction or by assignment.
+- **The element type has to be complete**, even with an inline capacity of 0, because `sizeof(svector<T, N>)`
+  depends on `sizeof(T)`. `std::vector<T>` can be a member of `T` itself.
 
 ## Building & Testing
 
@@ -320,7 +323,7 @@ cd builddir
 meson test
 ```
 
-`meson test` runs the unit tests — 108 cases and ~630k assertions, much of it comparing against `std::vector`
+`meson test` runs the unit tests, much of it comparing against `std::vector`
 operation by operation — and replays a 1651 entry fuzzing corpus. CI additionally builds on Linux, macOS and
 Windows, at C++20 as well as the default C++17 and at C++23 on Linux, under address+undefined sanitizers, and
 with a distribution's hardening flags including `_GLIBCXX_ASSERTIONS`, and as a 32 bit build. It also compiles

@@ -1558,7 +1558,8 @@ public:
      * up for a move where it should have fallen back to a copy. See issue #63.
      *
      * The allocator comes along, so whatever other holds can be taken as it is. Copying one is not
-     * allowed to throw, so it adds no condition here.
+     * allowed to throw, so that adds no condition here. An allocator whose own construct() throws
+     * while T's move constructor does not is taken at T's word: that ends in std::terminate().
      */
     svector(svector&& other) noexcept(std::is_nothrow_move_constructible_v<T>)
         : holder(other.allocator()) {
