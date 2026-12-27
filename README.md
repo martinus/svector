@@ -272,7 +272,8 @@ are there when the standard library has `std::from_range_t` to build them on, an
 build is exactly what it was.
 
 `ankerl::svector` implements all of `std::vector`'s API, plus `std::erase`/`std::erase_if`, and comparison
-operators that work between svectors of different inline capacities.
+operators that work between svectors of different inline capacities. With C++20 that includes `operator<=>`, when
+the standard library has it.
 
 The third template parameter is the allocator, and it defaults to `std::allocator<T>`, so `svector<T, N>` means
 what it always did:

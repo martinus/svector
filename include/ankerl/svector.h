@@ -84,6 +84,18 @@
 #    define ANKERL_SVECTOR_HAS_RANGES 0
 #endif
 
+// operator<=>, which replaces the relational operators the same way it does for std::vector. libc++ 17
+// and 18 have everything that is needed, std::vector's operator<=> included, but do not say so.
+#if (defined(__cpp_lib_three_way_comparison) && __cpp_lib_three_way_comparison >= 201907L) ||             \
+    (defined(__cpp_impl_three_way_comparison) && defined(_LIBCPP_VERSION) && _LIBCPP_VERSION >= 170000 && \
+     __cplusplus >= 202002L)
+#    define ANKERL_SVECTOR_HAS_THREE_WAY_COMPARISON 1
+#    include <compare>
+#    include <concepts>
+#else
+#    define ANKERL_SVECTOR_HAS_THREE_WAY_COMPARISON 0
+#endif
+
 namespace ankerl {
 inline namespace ANKERL_SVECTOR_NAMESPACE {
 namespace detail {
@@ -2207,6 +2219,39 @@ template <typename T, size_t NA, typename AA, size_t NB, typename AB>
     return std::equal(a.begin(), a.end(), b.begin(), b.end());
 }
 
+#if ANKERL_SVECTOR_HAS_THREE_WAY_COMPARISON
+
+/**
+ * @brief The compiler makes <, <=, > and >= out of this one, and != out of operator==.
+ *
+ * Spelling out <= as !(b < a), as below, is wrong as soon as two elements are unordered: with a NaN on
+ * either side all four have to be false.
+ *
+ * An element that only has operator< still works, and is then assumed to be weakly ordered.
+ */
+template <typename T, size_t NA, typename AA, size_t NB, typename AB>
+    requires requires(T const& x, T const& y) {
+        { x < y } -> std::convertible_to<bool>;
+    }
+[[nodiscard]] auto operator<=>(svector<T, NA, AA> const& a, svector<T, NB, AB> const& b) {
+    if constexpr (std::three_way_comparable<T>) {
+        return std::lexicographical_compare_three_way(a.begin(), a.end(), b.begin(), b.end());
+    } else {
+        return std::lexicographical_compare_three_way(
+            a.begin(), a.end(), b.begin(), b.end(), [](T const& x, T const& y) -> std::weak_ordering {
+                if (x < y) {
+                    return std::weak_ordering::less;
+                }
+                if (y < x) {
+                    return std::weak_ordering::greater;
+                }
+                return std::weak_ordering::equivalent;
+            });
+    }
+}
+
+#else
+
 template <typename T, size_t NA, typename AA, size_t NB, typename AB>
 [[nodiscard]] auto operator!=(svector<T, NA, AA> const& a, svector<T, NB, AB> const& b) -> bool {
     return !(a == b);
@@ -2231,6 +2276,8 @@ template <typename T, size_t NA, typename AA, size_t NB, typename AB>
 [[nodiscard]] auto operator<=(svector<T, NA, AA> const& a, svector<T, NB, AB> const& b) -> bool {
     return !(a > b);
 }
+
+#endif
 
 /**
  * @brief Found by argument dependent lookup, so std::swap and everything built on it get the
