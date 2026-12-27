@@ -1089,7 +1089,7 @@ class svector : private detail::allocator_holder<Allocator> {
      * @brief Takes over other's elements, and its allocation if it has one.
      *
      * Precondition: we hold nothing, and our allocator can free what other's allocated -- either
-     * because they compare equal, or because ours has just been replaced by other's. Every caller
+     * because they compare equal, or because ours is about to be replaced by other's. Every caller
      * checks; the one that cannot moves the elements one at a time instead.
      */
     // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
@@ -1120,6 +1120,21 @@ class svector : private detail::allocator_holder<Allocator> {
             take_direct_elements(other, other.allocator());
         }
         other.set_direct_and_size(0);
+    }
+
+    /**
+     * @brief The part of a move assignment that comes after our own content is out of the way.
+     */
+    // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
+    void take_allocator_and_content(svector&& other) {
+        do_move_assign(std::move(other));
+
+        // Last, because moving the elements may throw, and then other still needs its allocator.
+        if constexpr (alloc_traits::propagate_on_container_move_assignment::value) {
+            // do_move_assign() leaves other empty but does not touch its allocator
+            // NOLINTNEXTLINE(bugprone-use-after-move,hicpp-invalid-access-moved)
+            allocator() = std::move(other.allocator());
+        }
     }
 
     /**
@@ -1637,20 +1652,35 @@ public:
             return *this;
         }
 
-        if constexpr (alloc_traits::propagate_on_container_move_assignment::value) {
-            destroy(); // still ours to free, the allocator that gave it to us is on the next line
-            allocator() = other.allocator();
-        } else if (!can_take_over(other)) {
-            // Two allocators that do not know about each other's memory: all that is left is to
-            // move the elements themselves, and other keeps its allocation and its moved from
-            // elements. The standard asks no more of it than to be usable afterwards.
-            assign(std::make_move_iterator(other.begin()), std::make_move_iterator(other.end()));
-            return *this;
-        } else {
-            destroy();
+        if constexpr (!alloc_traits::propagate_on_container_move_assignment::value) {
+            if (!can_take_over(other)) {
+                // Two allocators that do not know about each other's memory: all that is left is to
+                // move the elements themselves, and other keeps its allocation and its moved from
+                // elements. The standard asks no more of it than to be usable afterwards.
+                assign(std::make_move_iterator(other.begin()), std::make_move_iterator(other.end()));
+                return *this;
+            }
         }
 
-        do_move_assign(std::move(other));
+        if constexpr (destroy_is_observable) {
+            // other may be owned by one of our elements, as in nodes = std::move(nodes[0]->children), so
+            // ours have to stay alive until its content is somewhere safe. std::vector works like that.
+            if (!is_direct()) {
+                auto const old = svector(std::move(*this)); // just the pointer
+                take_allocator_and_content(std::move(other));
+            } else if (direct_size() == 0) {
+                take_allocator_and_content(std::move(other));
+            } else {
+                // Moving our own elements aside is not enough: a T whose move is a copy takes other
+                // down with it when the original is destroyed.
+                auto tmp = svector(std::move(other));
+                destroy();
+                take_allocator_and_content(std::move(tmp));
+            }
+        } else {
+            destroy();
+            take_allocator_and_content(std::move(other));
+        }
         return *this;
     }
 
