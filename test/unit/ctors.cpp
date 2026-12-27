@@ -6,6 +6,8 @@
 #include <fmt/format.h>
 
 #include <forward_list>
+#include <iterator>
+#include <sstream>
 
 namespace {
 
@@ -185,3 +187,18 @@ TEST_CASE("ctor_initializer_list") {
 }
 
 } // namespace
+
+// Only the conversion from what the iterator yields has to exist, it does not have to be implicit.
+TEST_CASE("ctor_input_iterator_with_explicit_conversion") {
+    struct Explicit {
+        int value;
+        explicit Explicit(int v)
+            : value(v) {}
+    };
+
+    auto in = std::istringstream("1 2 3 4 5");
+    auto sv = ankerl::svector<Explicit, 2>(std::istream_iterator<int>(in), std::istream_iterator<int>());
+    REQUIRE(sv.size() == 5);
+    REQUIRE(sv[0].value == 1);
+    REQUIRE(sv[4].value == 5);
+}

@@ -259,3 +259,32 @@ TEST_CASE("self_ref_trivial_type") {
 
     assert_eq(vec, sv);
 }
+
+// Getting the value out of the way copies it, and that must not need more than constructing an
+// element from it would: std::vector is fine with an explicit copy constructor.
+TEST_CASE("insert_count_with_explicit_copy_constructor") {
+    struct ExplicitCopy {
+        int value;
+
+        explicit ExplicitCopy(int v)
+            : value(v) {}
+        explicit ExplicitCopy(ExplicitCopy const&) = default;
+        ExplicitCopy(ExplicitCopy&&) = default;
+        auto operator=(ExplicitCopy const&) -> ExplicitCopy& = default;
+        auto operator=(ExplicitCopy&&) -> ExplicitCopy& = default;
+        ~ExplicitCopy() = default;
+    };
+
+    auto sv = ankerl::svector<ExplicitCopy, 3>();
+    sv.emplace_back(1);
+    sv.emplace_back(2);
+    sv.insert(sv.begin(), 3, sv[1]);
+    sv.resize(10, sv[4]);
+    REQUIRE(sv.size() == 10);
+    REQUIRE(sv[0].value == 2);
+    REQUIRE(sv[3].value == 1);
+    REQUIRE(sv[9].value == 2);
+    sv.assign(20, sv[3]);
+    REQUIRE(sv.size() == 20);
+    REQUIRE(sv[19].value == 1);
+}

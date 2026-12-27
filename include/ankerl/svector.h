@@ -1027,7 +1027,7 @@ class svector : private detail::allocator_holder<Allocator> {
 
         std::move(erase_end, container_end, erase_begin);
         detail::alloc_destroy(allocator(), container_end - num_erased, container_end);
-        set_size<D>(size<D>() - num_erased);
+        set_size<D>(size<D>() - static_cast<size_t>(num_erased));
         return erase_begin;
     }
 
@@ -1037,7 +1037,7 @@ class svector : private detail::allocator_holder<Allocator> {
 
         // TODO this can be made faster, e.g. by setting size only when finished.
         while (first != last) {
-            push_back(*first);
+            emplace_back(*first); // not push_back(): the conversion to T may be explicit
             ++first;
         }
     }
@@ -1046,9 +1046,9 @@ class svector : private detail::allocator_holder<Allocator> {
     void assign(It first, It last, std::forward_iterator_tag /*unused*/) {
         clear();
 
-        auto s = std::distance(first, last);
+        auto const s = static_cast<size_t>(std::distance(first, last));
         reserve(s);
-        detail::alloc_uninitialized_copy_n(allocator(), first, static_cast<size_t>(s), data());
+        detail::alloc_uninitialized_copy_n(allocator(), first, s, data());
         set_size(s);
     }
 
@@ -1059,7 +1059,7 @@ class svector : private detail::allocator_holder<Allocator> {
      * from, so this is what decides between stealing other's pointer and moving its elements over
      * one at a time. Almost always a compile time yes, and then no allocator is even looked at.
      */
-    [[nodiscard]] auto can_take_over(svector const& other) const -> bool {
+    [[nodiscard]] auto can_take_over(svector const& other) -> bool {
         if constexpr (alloc_traits::is_always_equal::value) {
             static_cast<void>(other);
             return true;
@@ -1596,7 +1596,7 @@ public:
         if (is_reference_into_self(value)) {
             // clear() destroys every element, including the one value refers to.
             // Copy it to the stack first, then it's an ordinary assign. v.assign(1000, v[0])
-            auto const tmp = value; // NOLINT(performance-unnecessary-copy-initialization)
+            auto const tmp = T(value); // T(), because the copy constructor may be explicit
             assign(count, tmp);
             return;
         }
@@ -1620,7 +1620,7 @@ public:
      * that is about to be replaced, and only that one can take it back, so it goes first.
      */
     auto operator=(svector const& other) -> svector& {
-        if (&other == this) {
+        if (std::addressof(other) == this) {
             return *this;
         }
 
@@ -1645,7 +1645,7 @@ public:
     auto operator=(svector&& other) noexcept(std::is_nothrow_move_constructible_v<T> &&
                                              (alloc_traits::propagate_on_container_move_assignment::value ||
                                               alloc_traits::is_always_equal::value)) -> svector& {
-        if (&other == this) {
+        if (std::addressof(other) == this) {
             // It doesn't seem to be required to do self-check, but let's do it anyways to be safe
             return *this;
         }
@@ -1705,7 +1705,7 @@ public:
             // so value has to be copied out of the way first. v.resize(1000, v[0])
             // Deliberately not also testing count > capacity(): duplicating the condition
             // below would silently stop matching if that one ever changes.
-            auto const tmp = value; // NOLINT(performance-unnecessary-copy-initialization)
+            auto const tmp = T(value); // T(), because the copy constructor may be explicit
             resize(count, tmp);
             return;
         }
@@ -1957,7 +1957,7 @@ public:
                                        (std::is_nothrow_swappable_v<T> || !swaps_elements_in_place) &&
                                        (alloc_traits::propagate_on_container_swap::value ||
                                         alloc_traits::is_always_equal::value)) {
-        if (this == &other) {
+        if (this == std::addressof(other)) {
             return;
         }
 
@@ -2042,7 +2042,7 @@ public:
         if (is_reference_into_self(value)) {
             // the shift moves our elements around and assigns over them, so value has to be
             // copied out of the way first. v.insert(v.begin(), 1000, v[0])
-            auto const tmp = value; // NOLINT(performance-unnecessary-copy-initialization)
+            auto const tmp = T(value); // T(), because the copy constructor may be explicit
             return insert(pos, count, tmp);
         }
         return insert_n(pos, count, place_copies{value});
@@ -2237,7 +2237,7 @@ inline namespace ANKERL_SVECTOR_NAMESPACE {
 template <class T, size_t N, class A, class U>
 constexpr auto erase(ankerl::svector<T, N, A>& sv, U const& value) -> typename ankerl::svector<T, N, A>::size_type {
     auto* removed_begin = std::remove(sv.begin(), sv.end(), value);
-    auto num_removed = std::distance(removed_begin, sv.end());
+    auto const num_removed = static_cast<typename ankerl::svector<T, N, A>::size_type>(std::distance(removed_begin, sv.end()));
     sv.erase(removed_begin, sv.end());
     return num_removed;
 }
@@ -2245,7 +2245,7 @@ constexpr auto erase(ankerl::svector<T, N, A>& sv, U const& value) -> typename a
 template <class T, size_t N, class A, class Pred>
 constexpr auto erase_if(ankerl::svector<T, N, A>& sv, Pred pred) -> typename ankerl::svector<T, N, A>::size_type {
     auto* removed_begin = std::remove_if(sv.begin(), sv.end(), pred);
-    auto num_removed = std::distance(removed_begin, sv.end());
+    auto const num_removed = static_cast<typename ankerl::svector<T, N, A>::size_type>(std::distance(removed_begin, sv.end()));
     sv.erase(removed_begin, sv.end());
     return num_removed;
 }
