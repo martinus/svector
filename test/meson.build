@@ -46,6 +46,7 @@ test_sources = [
     'unit/shrink_to_fit.cpp',
     'unit/std_erase.cpp',
     'unit/swap.cpp',
+    'unit/throwing_relocation.cpp',
 ]
 
 # additional compile options

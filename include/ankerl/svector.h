@@ -670,6 +670,18 @@ class svector : private detail::allocator_holder<Allocator> {
     static constexpr bool destroy_is_observable =
         !std::is_trivially_destructible_v<T> || !detail::builds_elements_directly<Allocator, T>;
 
+    /**
+     * @brief Whether swap() may exchange two inline elements where they are.
+     *
+     * Not when T cannot be swapped: std::vector::swap() asks nothing of T, so e.g. one with a const
+     * member has to work. And not when the two allocators trade places, are different ones, and care
+     * about which element they built: what is swapped in place stays in memory that the other one
+     * constructed. Then everything is relocated instead.
+     */
+    static constexpr bool swaps_elements_in_place =
+        std::is_swappable_v<T> && (detail::builds_elements_directly<Allocator, T> || alloc_traits::is_always_equal::value ||
+                                   !alloc_traits::propagate_on_container_swap::value);
+
     // direct mode ///////////////////////////////////////////////////////////
 
     [[nodiscard]] auto is_direct() const -> bool {
@@ -727,6 +739,24 @@ class svector : private detail::allocator_holder<Allocator> {
     // helpers ///////////////////////////////////////////////////////////////
 
     /**
+     * @brief Runs relocate(), which builds elements in our inline storage while we are still indirect.
+     *
+     * When T's alignment is below sizeof(void*) the inline storage starts inside the bytes that hold
+     * the pointer, so the first element built there overwrites part of it. That is fine once the mode
+     * changes, but T's move constructor may throw before it does, and what is left then is an svector
+     * that still says it is indirect and points nowhere. So put the pointer back. See issue #103.
+     */
+    template <typename Relocate>
+    void relocate_over_pointer(detail::storage<T>* storage, Relocate relocate) {
+        try {
+            relocate();
+        } catch (...) {
+            set_indirect_unchecked(storage);
+            throw;
+        }
+    }
+
+    /**
      * @brief Moves size objects from source_ptr to target_ptr, and destroys what remains in source_ptr.
      *
      * Assumes data is not overlapping
@@ -766,7 +796,7 @@ class svector : private detail::allocator_holder<Allocator> {
      * Takes ownership of storage even when it fails: T's move constructor is allowed to throw,
      * and then nothing here has happened yet, so storage has to be freed again on the way out or
      * it leaks. num_constructed says how many elements the caller has already built at the end of
-     * storage, which then have to be destroyed too. std::uninitialized_move_n already cleans up
+     * storage, which then have to be destroyed too. alloc_uninitialized_move() already cleans up
      * whatever it managed to move itself.
      *
      * Not a template, so every emplace_back instantiation shares this instead of inlining its
@@ -834,8 +864,10 @@ class svector : private detail::allocator_holder<Allocator> {
             }
 
             // indirect -> direct
-            auto* storage = indirect();
-            uninitialized_move_and_destroy(storage->data(), direct_data(), storage->size());
+            auto* const storage = indirect();
+            relocate_over_pointer(storage, [&] {
+                uninitialized_move_and_destroy(storage->data(), direct_data(), storage->size());
+            });
             set_direct_and_size(storage->size());
             detail::storage<T>::dealloc(allocator(), storage);
         } else {
@@ -1039,6 +1071,21 @@ class svector : private detail::allocator_holder<Allocator> {
     }
 
     /**
+     * @brief Relocates other's inline elements into ours. Precondition: both are direct, we are empty.
+     *
+     * alloc is the allocator that is responsible for these elements, before and after.
+     */
+    void take_direct_elements(svector& other, Allocator& alloc) {
+        auto* const other_ptr = other.direct_data();
+        auto const s = other.direct_size();
+
+        detail::alloc_uninitialized_move(alloc, other_ptr, other_ptr + s, direct_data());
+        detail::alloc_destroy(alloc, other_ptr, other_ptr + s);
+        set_direct_and_size(s);
+        other.set_direct_and_size(0);
+    }
+
+    /**
      * @brief Takes over other's elements, and its allocation if it has one.
      *
      * Precondition: we hold nothing, and our allocator can free what other's allocated -- either
@@ -1070,13 +1117,7 @@ class svector : private detail::allocator_holder<Allocator> {
             // take other's memory, even when empty
             set_indirect(other.indirect());
         } else {
-            auto* other_ptr = other.data<direction::direct>();
-            auto s = other.size<direction::direct>();
-            auto* other_end = other_ptr + s;
-
-            detail::alloc_uninitialized_move(allocator(), other_ptr, other_end, data<direction::direct>());
-            detail::alloc_destroy(allocator(), other_ptr, other_end);
-            set_size(s);
+            take_direct_elements(other, other.allocator());
         }
         other.set_direct_and_size(0);
     }
@@ -1271,7 +1312,19 @@ class svector : private detail::allocator_holder<Allocator> {
     }
 
     /**
-     * @brief swap() for when both hold their elements inline.
+     * @brief Exchanges the allocators, if they are supposed to be. That may not throw.
+     */
+    void swap_allocators(svector& other) {
+        if constexpr (alloc_traits::propagate_on_container_swap::value) {
+            using std::swap;
+            swap(allocator(), other.allocator());
+        } else {
+            static_cast<void>(other);
+        }
+    }
+
+    /**
+     * @brief swap() for when both hold their elements inline. Exchanges the allocators too.
      *
      * Exchanges as far as both of them reach, then hands the remainder of the longer one over.
      */
@@ -1281,23 +1334,36 @@ class svector : private detail::allocator_holder<Allocator> {
     // is trivially copyable and too big for the whole buffer path, so it lands right here: the
     // helper is 70 instructions against 157, and 8.93 ns against 5.69.
     void swap_direct(svector& other) {
-        auto const s = direct_size();
-        auto const other_s = other.direct_size();
-        auto* const mine = direct_data();
-        auto* const theirs = other.direct_data();
-        auto const common = (std::min)(s, other_s);
+        if constexpr (swaps_elements_in_place) {
+            auto const s = direct_size();
+            auto const other_s = other.direct_size();
+            auto* const mine = direct_data();
+            auto* const theirs = other.direct_data();
+            auto const common = (std::min)(s, other_s);
 
-        std::swap_ranges(mine, mine + common, theirs);
-        if (s > other_s) {
-            detail::alloc_uninitialized_move(allocator(), mine + common, mine + s, theirs + common);
-            detail::alloc_destroy(allocator(), mine + common, mine + s);
+            std::swap_ranges(mine, mine + common, theirs);
+            // Built through the allocator of the side the elements come from: that is the one that
+            // travels with them, see swap().
+            if (s > other_s) {
+                detail::alloc_uninitialized_move(allocator(), mine + common, mine + s, theirs + common);
+                detail::alloc_destroy(allocator(), mine + common, mine + s);
+            } else {
+                detail::alloc_uninitialized_move(other.allocator(), theirs + common, theirs + other_s, mine + common);
+                detail::alloc_destroy(other.allocator(), theirs + common, theirs + other_s);
+            }
+
+            set_direct_and_size(other_s);
+            other.set_direct_and_size(s);
+            swap_allocators(other);
         } else {
-            detail::alloc_uninitialized_move(allocator(), theirs + common, theirs + other_s, mine + common);
-            detail::alloc_destroy(allocator(), theirs + common, theirs + other_s);
+            // The allocators trade places while other is empty: that is when neither of them has
+            // elements that the wrong one built, whichever of the moves throws.
+            auto tmp = svector(allocator());
+            tmp.take_direct_elements(*this, allocator());
+            take_direct_elements(other, other.allocator());
+            swap_allocators(other);
+            other.take_direct_elements(tmp, other.allocator());
         }
-
-        set_direct_and_size(other_s);
-        other.set_direct_and_size(s);
     }
 
     /**
@@ -1305,14 +1371,16 @@ class svector : private detail::allocator_holder<Allocator> {
      *
      * The pointer has to be read out before dir's elements are moved on top of it: when T's
      * alignment is below sizeof(void*) the inline storage starts inside the bytes the pointer
-     * occupies.
+     * occupies. For the same reason it has to be put back when one of those moves throws.
      */
     static void swap_direct_with_indirect(svector& dir, svector& ind) {
         auto* const storage = ind.indirect();
         auto const s = dir.direct_size();
         auto* const from = dir.direct_data();
 
-        detail::alloc_uninitialized_move(dir.allocator(), from, from + s, ind.direct_data());
+        ind.relocate_over_pointer(storage, [&] {
+            detail::alloc_uninitialized_move(dir.allocator(), from, from + s, ind.direct_data());
+        });
         detail::alloc_destroy(dir.allocator(), from, from + s);
 
         ind.set_direct_and_size(s);
@@ -1348,6 +1416,19 @@ class svector : private detail::allocator_holder<Allocator> {
         auto* ptr = const_cast<T*>(data<D>() + idx); // NOLINT(cppcoreguidelines-pro-type-const-cast)
         return *ptr;
     } // LCOV_EXCL_LINE why is this single } marked as not covered? gcov bug?
+
+    // Selects the constructor below. Nothing in braces converts to it, neither {} nor {1}, so it never
+    // competes with the public constructors that take two arguments.
+    struct for_copy_of {
+        enum class key { value };
+        explicit for_copy_of(key /*unused*/) {}
+    };
+
+    // An empty svector with the allocator that a copy of other is supposed to use.
+    svector(for_copy_of /*unused*/, svector const& other)
+        : holder(alloc_traits::select_on_container_copy_construction(other.allocator())) {
+        set_direct_and_size(0);
+    }
 
 public:
     using value_type = T;
@@ -1433,13 +1514,13 @@ public:
      * same one. An allocator that owns an arena is where it does not: it can say that a copy starts
      * from a default constructed one instead of sharing the arena.
      *
-     * It builds the holder from that answer rather than handing it to the constructor below, which
+     * It goes through a constructor of its own rather than handing that answer to the one below, which
      * would be the same materialized temporary the note above is about, on every copy of every
-     * svector.
+     * svector. It does have to delegate to something: only then does a T that throws while it is
+     * copied find a complete object, whose destructor gives the allocation back. See issue #103.
      */
     svector(svector const& other)
-        : holder(alloc_traits::select_on_container_copy_construction(other.allocator())) {
-        set_direct_and_size(0);
+        : svector(for_copy_of(for_copy_of::key::value), other) {
         auto s = other.size();
         reserve(s);
         detail::alloc_uninitialized_copy_n(allocator(), other.begin(), s, begin());
@@ -1837,22 +1918,19 @@ public:
      * it buys the other six.
      *
      * The condition is what the work below actually needs: relocating between the two inline
-     * buffers is a move construction, and exchanging elements in place is a swap.
+     * buffers is a move construction, and exchanging elements in place is a swap. A T that cannot
+     * be swapped is only ever relocated.
      *
      * The allocators are exchanged too when propagate_on_container_swap says so. When it does not
      * and they do not compare equal the standard says the behaviour is undefined, and this makes no
      * attempt to be nice about it: the two allocations would simply change hands.
      */
-    void swap(svector& other) noexcept(std::is_nothrow_move_constructible_v<T> && std::is_nothrow_swappable_v<T> &&
+    void swap(svector& other) noexcept(std::is_nothrow_move_constructible_v<T> &&
+                                       (std::is_nothrow_swappable_v<T> || !swaps_elements_in_place) &&
                                        (alloc_traits::propagate_on_container_swap::value ||
                                         alloc_traits::is_always_equal::value)) {
         if (this == &other) {
             return;
-        }
-
-        if constexpr (alloc_traits::propagate_on_container_swap::value) {
-            using std::swap;
-            swap(allocator(), other.allocator());
         }
 
         auto const is_dir = is_direct();
@@ -1869,11 +1947,16 @@ public:
             std::swap(m_data, other.m_data);
         } else if (is_dir && other_is_dir) {
             swap_direct(other);
+            return; // the allocators are done as well
         } else if (is_dir) {
             swap_direct_with_indirect(*this, other);
         } else {
             swap_direct_with_indirect(other, *this);
         }
+
+        // Last, because the above may throw, and until it has succeeded an allocation would be left with
+        // an allocator it did not come from.
+        swap_allocators(other);
     }
 
     void shrink_to_fit() {
